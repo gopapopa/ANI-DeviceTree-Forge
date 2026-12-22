@@ -1,0 +1,2 @@
+# Platform fallback stub when kernel sets ro.hardware=mt6768
+import /init.recovery.k69v1_64_64only.rc
