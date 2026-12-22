@@ -21,7 +21,7 @@ jobs:
     name: Validate & Package ANI-DT-Forge.zip
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repositorya
         uses: actions/checkout@v4
 
       - name: Setup Python
