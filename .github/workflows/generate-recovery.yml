@@ -89,39 +89,60 @@ jobs:
         with:
           lfs: true
 
-      - name: Fetch recovery dump archive
-        id: fetch
+ - name: Prepare source
+        id: prep
         env:
           DUMP_SOURCE: ${{ inputs.dump_source }}
           DUMP_URL: ${{ inputs.dump_url }}
+          DEVICE_TREE_URL: https://github.com/gopapopa/ANI-DeviceTree-Forge
+          DEVICE_TREE_REF: fix/recovery-ramdisk-crypto
+          DEVICE_PATH: device/alps/k69v1_64_64only
         run: |
+          set -e
           mkdir -p /tmp/forge-dump
+
           if [ -n "$DUMP_URL" ]; then
             echo "[forge] Downloading dump from URL..."
             curl -fL --retry 3 --retry-delay 5 -o /tmp/forge-dump/input_dump "$DUMP_URL"
+            echo "mode=dump" >> "$GITHUB_OUTPUT"
             echo "dump_path=/tmp/forge-dump/input_dump" >> "$GITHUB_OUTPUT"
-          elif [ -n "$DUMP_SOURCE" ]; then
-            if [ ! -e "$DUMP_SOURCE" ]; then
-              echo "::error::dump_source path '$DUMP_SOURCE' not found in repository."
-              exit 1
-            fi
-            echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
-          else
-            # Auto-detect dump inside dumps/ (supports .tar.gz, .tgz, .tar, and .zip)
-            FOUND="$(find dumps -maxdepth 1 -type f \( \
-              -name 'recovery_dump_*.tar.gz' -o -name 'recovery_dump_*.tgz' -o \
-              -name 'recovery_dump_*.tar' -o -name 'recovery_dump_*.zip' \) | sort | head -n1)"
-            if [ -z "$FOUND" ]; then
-              FOUND="$(find dumps -maxdepth 1 -type f \( \
-                -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
-            fi
-            if [ -z "$FOUND" ]; then
-              echo "::error::Provide dump_source, dump_url, or commit dumps/recovery_dump_<codename>.tar.gz (or .zip)"
-              exit 1
-            fi
-            echo "[forge] Auto-detected dump: $FOUND"
-            echo "dump_path=$(realpath "$FOUND")" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          if [ -n "$DUMP_SOURCE" ]; then
+            if [ ! -e "$DUMP_SOURCE" ]; then
+              echo "::error::dump_source path '$DUMP_SOURCE' not found."
+              exit 1
+            fi
+            echo "mode=dump" >> "$GITHUB_OUTPUT"
+            echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FOUND="$(find dumps -maxdepth 1 -type f \( \
+            -name 'recovery_dump_*.tar.gz' -o -name 'recovery_dump_*.tgz' -o \
+            -name 'recovery_dump_*.tar' -o -name 'recovery_dump_*.zip' \) | sort | head -n1)"
+
+          if [ -z "$FOUND" ]; then
+            FOUND="$(find dumps -maxdepth 1 -type f \( \
+              -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
+          fi
+
+          if [ -n "$FOUND" ]; then
+            echo "[forge] Auto-detected dump: $FOUND"
+            echo "mode=dump" >> "$GITHUB_OUTPUT"
+            echo "dump_path=$(realpath "$FOUND")" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "[forge] No dump found; using existing device tree."
+          echo "mode=tree" >> "$GITHUB_OUTPUT"
+          rm -rf "$DEVICE_PATH"
+          git clone \
+            --depth=1 \
+            --branch "$DEVICE_TREE_REF" \
+            "$DEVICE_TREE_URL" \
+            "$DEVICE_PATH" 
 
       - name: Setup Python & twrpdtgen
         uses: actions/setup-python@v5
