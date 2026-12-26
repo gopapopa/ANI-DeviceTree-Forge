@@ -61,7 +61,7 @@ fi
 
 # 3. Copy required GPU + FBE HAL binaries and shared libraries into tmpfs RAM ($VRAM)
 if [ -d "$VSRC/bin/hw" ]; then
-    for hbin in         android.hardware.graphics.allocator-V2-service         android.hardware.security.keymint-service.trusty         android.hardware.gatekeeper-service.trusty         citadeld         android.hardware.weaver-service.citadel         android.hardware.security.keymint-service.citadel         android.hardware.authsecret-service.citadel; do
+    for hbin in         android.hardware.graphics.allocator-V2-service         android.hardware.security.keymint-service.trusty         android.hardware.gatekeeper-service.trusty; do
         if [ -f "$VSRC/bin/hw/$hbin" ]; then
             cp -f "$VSRC/bin/hw/$hbin" "$VRAM/bin/hw/$hbin" 2>/dev/null || true
             chmod 0755 "$VRAM/bin/hw/$hbin" 2>/dev/null || true
@@ -97,13 +97,14 @@ if [ -d "$VSRC/lib64" ]; then
 fi
 
 # 4. Read ROM OS release & security patchlevel BEFORE unmounting $VSRC and BEFORE KeyMint Configure()!
-if [ -f "$VSRC/build.prop" ] && [ -x /sbin/resetprop ]; then
+RESETPROP="$(command -v resetprop || ls /system/bin/resetprop "$RESETPROP" 2>/dev/null | head -n1)"
+if [ -f "$VSRC/build.prop" ] && [ -n "$RESETPROP" ]; then
     VREL="$(grep -m1 '^ro.vendor.build.version.release=' "$VSRC/build.prop" | cut -d= -f2)"
     VPATCH="$(grep -m1 '^ro.vendor.build.security_patch=' "$VSRC/build.prop" | cut -d= -f2)"
-    [ -n "$VREL" ] && /sbin/resetprop ro.build.version.release "$VREL"
+    [ -n "$VREL" ] && "$RESETPROP" ro.build.version.release "$VREL"
     if [ -n "$VPATCH" ]; then
-        /sbin/resetprop ro.build.version.security_patch "$VPATCH"
-        /sbin/resetprop ro.vendor.build.security_patch "$VPATCH"
+        "$RESETPROP" ro.build.version.security_patch "$VPATCH"
+        "$RESETPROP" ro.vendor.build.security_patch "$VPATCH"
     fi
 fi
 
@@ -200,18 +201,6 @@ if [ "1" = "1" ]; then
     if [ -e /dev/trusty-ipc-dev0 ]; then
         [ -x "$VRAM/bin/hw/android.hardware.security.keymint-service.trusty" ] && start aera-keymint-trusty
         [ -x "$VRAM/bin/hw/android.hardware.gatekeeper-service.trusty" ] && start aera-gatekeeper-trusty
-    fi
-    if [ -e /dev/gsc0 ] && [ -x "$VRAM/bin/hw/citadeld" ]; then
-        # In recovery's flat linker namespace, libnos_citadeld_proxy calls initWithDriver("/dev/vndbinder")
-        # before libbinder_ndk registers AIDL HALs. Pointing /dev/vndbinder -> /dev/binderfs/binder lets
-        # citadeld, weaver-service.citadel, keymint-strongbox & authsecret register directly on servicemanager!
-        stop vndservicemanager 2>/dev/null || true
-        ln -sf /dev/binderfs/binder /dev/vndbinder
-        start aera-citadeld
-        sleep 1
-        [ -x "$VRAM/bin/hw/android.hardware.weaver-service.citadel" ] && start aera-weaver-citadel
-        [ -x "$VRAM/bin/hw/android.hardware.security.keymint-service.citadel" ] && start aera-keymint-citadel
-        [ -x "$VRAM/bin/hw/android.hardware.authsecret-service.citadel" ] && start aera-authsecret-citadel
     fi
     sleep 1
     restart keystore2 2>/dev/null || start keystore2 2>/dev/null || true

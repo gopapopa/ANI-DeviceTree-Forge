@@ -3,7 +3,7 @@ LOCAL_PATH := device/alps/k69v1_64_64only
 # Dynamic Partitions & Shipping API Level
 PRODUCT_SHIPPING_API_LEVEL := 35
 PRODUCT_USE_DYNAMIC_PARTITIONS := true
-PRODUCT_BUILD_VENDOR_BOOT_IMAGE := true
+# PRODUCT_BUILD_VENDOR_BOOT_IMAGE := true
 
 # A/B & Virtual A/B Support
 AB_OTA_UPDATER := true
@@ -40,5 +40,5 @@ PRODUCT_COPY_FILES += \
 
 PRODUCT_SOONG_NAMESPACES += device/alps/k69v1_64_64only
 
-PRODUCT_PACKAGES += \
-    storageproxyd_recovery
+# Unused on Honor MT6768 (no Trusty RPMB):
+# PRODUCT_PACKAGES += storageproxyd_recovery

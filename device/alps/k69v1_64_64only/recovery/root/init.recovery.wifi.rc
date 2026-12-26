@@ -17,7 +17,7 @@ service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -iwlan0 -dd -O/tmp/r
     disabled
     seclabel u:r:recovery:s0
 
-service aera-wlan-ready /system/bin/sh -c "until test -e /sys/class/net/wlan0; do sleep 1; done; ifconfig wlan0 up 2>/dev/null; setprop wifi.driver.ready true"
+service aera-wlan-ready /system/bin/sh -c "i=0; while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; if [ -e /sys/class/net/wlan0 ]; then ifconfig wlan0 up 2>/dev/null; setprop wifi.driver.ready true; fi"
     disabled
     oneshot
     user root
