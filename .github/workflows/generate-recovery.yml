@@ -4,18 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       dump_source:
-        description: 'Path to recovery dump inside this fork (e.g. dumps/recovery_dump_codename.tar.gz or .zip; leave blank to auto-detect)'
+        description: 'Path to recovery dump inside this fork (leave blank to use existing tree in repo)'
         required: false
         default: ''
       dump_url:
-        description: 'OR direct download URL to recovery_dump_<codename>.tar.gz / .tgz / .zip'
+        description: 'OR direct download URL to recovery_dump_<codename>.tar.gz / .tgz / .zip (leave blank to use existing tree)'
         required: false
         default: ''
+      device_path:
+        description: 'Existing device tree path in repo when dump_url & dump_source are empty'
+        required: false
+        default: 'device/alps/k69v1_64_64only'
       recovery_flavor:
         description: 'Target Custom Recovery flavor'
         required: true
         type: choice
-        default: 'twrp'
+        default: 'aera'
         options:
           - twrp
           - orangefox
@@ -26,15 +30,17 @@ on:
         required: false
         default: 'auto'
       build_target_override:
-        description: 'Build target image override ("auto" detects recovery / vendorboot / boot from dump)'
+        description: 'Build target image type (auto / recovery / recovery_ramdisk / vendor_boot / boot / vendor_boot+boot)'
         required: false
         type: choice
-        default: 'auto'
+        default: 'recovery_ramdisk'
         options:
           - auto
           - recovery
-          - vendorboot
+          - recovery_ramdisk
+          - vendor_boot
           - boot
+          - vendor_boot+boot
       maintainer:
         description: 'Maintainer name stamped into OrangeFox/PBRP/Report metadata'
         required: false
@@ -58,7 +64,7 @@ on:
         description: 'Enable FBE /data decryption flags & crypto framework (requires matching device KeyMint/Weaver HALs)'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -77,6 +83,7 @@ jobs:
       ab_device: ${{ steps.gen.outputs.ab_device }}
       virtual_ab: ${{ steps.gen.outputs.virtual_ab }}
       gki_modules_count: ${{ steps.gen.outputs.gki_modules_count }}
+      used_existing_tree: ${{ steps.fetch.outputs.used_existing_tree }}
     steps:
       - name: Restrict manual builds to repository owner
         if: github.event.repository.owner.login != github.event.sender.login
@@ -89,89 +96,137 @@ jobs:
         with:
           lfs: true
 
- - name: Prepare source
-        id: prep
+      - name: Fetch recovery dump archive or use existing device tree
+        id: fetch
         env:
           DUMP_SOURCE: ${{ inputs.dump_source }}
           DUMP_URL: ${{ inputs.dump_url }}
-          DEVICE_TREE_URL: https://github.com/gopapopa/ANI-DeviceTree-Forge
-          DEVICE_TREE_REF: fix/recovery-ramdisk-crypto
-          DEVICE_PATH: device/alps/k69v1_64_64only
+          EXISTING_TREE: ${{ inputs.device_path }}
         run: |
-          set -e
           mkdir -p /tmp/forge-dump
-
           if [ -n "$DUMP_URL" ]; then
             echo "[forge] Downloading dump from URL..."
             curl -fL --retry 3 --retry-delay 5 -o /tmp/forge-dump/input_dump "$DUMP_URL"
-            echo "mode=dump" >> "$GITHUB_OUTPUT"
             echo "dump_path=/tmp/forge-dump/input_dump" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ -n "$DUMP_SOURCE" ]; then
+            echo "used_existing_tree=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DUMP_SOURCE" ]; then
             if [ ! -e "$DUMP_SOURCE" ]; then
-              echo "::error::dump_source path '$DUMP_SOURCE' not found."
+              echo "::error::dump_source path '$DUMP_SOURCE' not found in repository."
               exit 1
             fi
-            echo "mode=dump" >> "$GITHUB_OUTPUT"
             echo "dump_path=$(realpath "$DUMP_SOURCE")" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          FOUND="$(find dumps -maxdepth 1 -type f \( \
-            -name 'recovery_dump_*.tar.gz' -o -name 'recovery_dump_*.tgz' -o \
-            -name 'recovery_dump_*.tar' -o -name 'recovery_dump_*.zip' \) | sort | head -n1)"
-
-          if [ -z "$FOUND" ]; then
+            echo "used_existing_tree=false" >> "$GITHUB_OUTPUT"
+          elif [ -d "$EXISTING_TREE" ] && [ -f "$EXISTING_TREE/BoardConfig.mk" ]; then
+            echo "[forge] dump_url and dump_source are empty — using existing committed tree: $EXISTING_TREE"
+            echo "dump_path=" >> "$GITHUB_OUTPUT"
+            echo "used_existing_tree=true" >> "$GITHUB_OUTPUT"
+          else
+            # Fallback: auto-detect dump inside dumps/
             FOUND="$(find dumps -maxdepth 1 -type f \( \
-              -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
-          fi
-
-          if [ -n "$FOUND" ]; then
+              -name 'recovery_dump_*.tar.gz' -o -name 'recovery_dump_*.tgz' -o \
+              -name 'recovery_dump_*.tar' -o -name 'recovery_dump_*.zip' \) | sort | head -n1)"
+            if [ -z "$FOUND" ]; then
+              FOUND="$(find dumps -maxdepth 1 -type f \( \
+                -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' -o -name '*.zip' \) | sort | head -n1)"
+            fi
+            if [ -z "$FOUND" ]; then
+              echo "::error::No dump_url, dump_source, existing tree at '$EXISTING_TREE', or archive in dumps/ found."
+              exit 1
+            fi
             echo "[forge] Auto-detected dump: $FOUND"
-            echo "mode=dump" >> "$GITHUB_OUTPUT"
             echo "dump_path=$(realpath "$FOUND")" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "used_existing_tree=false" >> "$GITHUB_OUTPUT"
           fi
-
-          echo "[forge] No dump found; using existing device tree."
-          echo "mode=tree" >> "$GITHUB_OUTPUT"
-          rm -rf "$DEVICE_PATH"
-          git clone \
-            --depth=1 \
-            --branch "$DEVICE_TREE_REF" \
-            "$DEVICE_TREE_URL" \
-            "$DEVICE_PATH" 
 
       - name: Setup Python & twrpdtgen
+        if: steps.fetch.outputs.used_existing_tree != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install generator dependencies
+        if: steps.fetch.outputs.used_existing_tree != 'true'
         run: |
           python3 -m pip install --upgrade pip
           pip install -r generator/requirements.txt || echo "::warning::twrpdtgen install failed; built-in fallback generator will be used."
 
-      - name: Generate & live-patch recovery device tree
+      - name: Generate & live-patch recovery device tree (from dump) or read existing tree metadata
         id: gen
         env:
+          USED_EXISTING: ${{ steps.fetch.outputs.used_existing_tree }}
+          EXISTING_TREE: ${{ inputs.device_path }}
           RECOVERY_FLAVOR: ${{ inputs.recovery_flavor }}
+          BUILD_TARGET_OVERRIDE: ${{ inputs.build_target_override }}
           MAINTAINER: ${{ inputs.maintainer }}
           ENABLE_FBE: ${{ inputs.enable_fbe }}
         run: |
-          EXTRA_ARGS=""
-          [ "$ENABLE_FBE" = "true" ] && EXTRA_ARGS="--enable-fbe"
-          python3 generator/build_recovery_dt.py \
-            --dump "${{ steps.fetch.outputs.dump_path }}" \
-            --output-dir . \
-            --recovery-flavor "$RECOVERY_FLAVOR" \
-            --maintainer "$MAINTAINER" \
-            $EXTRA_ARGS \
-            --meta-out /tmp/forge-dump/build_meta.json
+          if [ "$USED_EXISTING" = "true" ]; then
+            DT="$EXISTING_TREE"
+            VENDOR="$(basename "$(dirname "$DT")")"
+            CODENAME="$(basename "$DT")"
+            MAKEFILE_NAME="$(grep -m1 -oE '(twrp|omni|aera|pbrp|fox)_[A-Za-z0-9_]+' "$DT/AndroidProducts.mk" | head -n1 || true)"
+            [ -z "$MAKEFILE_NAME" ] && MAKEFILE_NAME="twrp_${CODENAME}"
+
+            AB_DEVICE=0
+            VIRTUAL_AB=0
+            if grep -qE '^\s*AB_OTA_UPDATER\s*:=\s*true' "$DT/BoardConfig.mk"; then AB_DEVICE=1; fi
+            if grep -qE '^\s*ENABLE_VIRTUAL_AB\s*:=\s*true' "$DT/BoardConfig.mk"; then VIRTUAL_AB=1; fi
+
+            BUILD_TARGET="$BUILD_TARGET_OVERRIDE"
+            if [ "$BUILD_TARGET" = "auto" ]; then
+              if grep -qE '^\s*BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT\s*:=\s*true' "$DT/BoardConfig.mk"; then
+                BUILD_TARGET="vendor_boot"
+              elif grep -qE '^\s*BOARD_USES_RECOVERY_AS_BOOT\s*:=\s*true' "$DT/BoardConfig.mk"; then
+                BUILD_TARGET="boot"
+              elif [ -f "$DT/prebuilt/dummykernel" ]; then
+                BUILD_TARGET="recovery_ramdisk"
+              else
+                BUILD_TARGET="recovery"
+              fi
+            fi
+
+            GKI_COUNT=0
+            if [ -d "$DT/recovery/root/vendor/lib/modules" ]; then
+              GKI_COUNT="$(find "$DT/recovery/root/vendor/lib/modules" -maxdepth 1 -name '*.ko' | wc -l | tr -d ' ')"
+            fi
+
+            echo "vendor=$VENDOR" >> "$GITHUB_OUTPUT"
+            echo "codename=$CODENAME" >> "$GITHUB_OUTPUT"
+            echo "device_path=$DT" >> "$GITHUB_OUTPUT"
+            echo "makefile_name=$MAKEFILE_NAME" >> "$GITHUB_OUTPUT"
+            echo "build_target=$BUILD_TARGET" >> "$GITHUB_OUTPUT"
+            echo "ab_device=$AB_DEVICE" >> "$GITHUB_OUTPUT"
+            echo "virtual_ab=$VIRTUAL_AB" >> "$GITHUB_OUTPUT"
+            echo "gki_modules_count=$GKI_COUNT" >> "$GITHUB_OUTPUT"
+
+            cat > /tmp/forge-dump/build_meta.json <<EOF
+          {
+            "vendor": "$VENDOR",
+            "codename": "$CODENAME",
+            "device_path": "$DT",
+            "makefile_name": "$MAKEFILE_NAME",
+            "build_target": "$BUILD_TARGET",
+            "ab_device": $AB_DEVICE,
+            "virtual_ab": $VIRTUAL_AB,
+            "gki_modules_count": $GKI_COUNT,
+            "used_existing_tree": true
+          }
+          EOF
+            echo "[forge] Loaded existing tree: $DT (target=$BUILD_TARGET, makefile=$MAKEFILE_NAME, modules=$GKI_COUNT)"
+          else
+            EXTRA_ARGS=""
+            [ "$ENABLE_FBE" = "true" ] && EXTRA_ARGS="--enable-fbe"
+            python3 generator/build_recovery_dt.py \
+              --dump "${{ steps.fetch.outputs.dump_path }}" \
+              --output-dir . \
+              --recovery-flavor "$RECOVERY_FLAVOR" \
+              --maintainer "$MAINTAINER" \
+              $EXTRA_ARGS \
+              --meta-out /tmp/forge-dump/build_meta.json
+          fi
 
       - name: Extract stock vendor_boot.img for safe ramdisk-only patching (if present)
+        if: steps.fetch.outputs.used_existing_tree != 'true'
         run: |
           mkdir -p /tmp/forge-dump/stock
           python3 - "${{ steps.fetch.outputs.dump_path }}" "/tmp/forge-dump/stock/vendor_boot.img" <<'PY'
@@ -197,7 +252,7 @@ jobs:
                           break
           PY
 
-      - name: Upload generated device tree artifact
+      - name: Upload generated/existing device tree artifact
         uses: actions/upload-artifact@v4
         with:
           name: recovery-device-tree-${{ steps.gen.outputs.codename }}
@@ -211,7 +266,7 @@ jobs:
           retention-days: 1
 
       - name: Upload stock vendor_boot artifact for safe fragment patching
-        if: steps.gen.outputs.build_target == 'vendorboot'
+        if: steps.fetch.outputs.used_existing_tree != 'true' && (steps.gen.outputs.build_target == 'vendor_boot' || steps.gen.outputs.build_target == 'vendor_boot+boot')
         uses: actions/upload-artifact@v4
         with:
           name: stock-vendor-boot-${{ steps.gen.outputs.codename }}
@@ -220,7 +275,7 @@ jobs:
           retention-days: 1
 
       - name: Commit generated device tree to fork
-        if: inputs.commit_tree == true
+        if: inputs.commit_tree == true && steps.fetch.outputs.used_existing_tree != 'true'
         env:
           DEVICE_PATH: ${{ steps.gen.outputs.device_path }}
           CODENAME: ${{ steps.gen.outputs.codename }}
@@ -348,11 +403,61 @@ jobs:
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           df -h
 
-      - name: Inject generated device tree into recovery source
+      - name: Inject generated/existing device tree into recovery source
         uses: actions/download-artifact@v4
         with:
           name: recovery-device-tree-${{ needs.generate-tree.outputs.codename }}
           path: ${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}
+
+      - name: Auto-patch device tree for recovery_ramdisk (dummykernel + strip vendor_boot)
+        if: inputs.build_target_override == 'recovery_ramdisk' || needs.generate-tree.outputs.build_target == 'recovery_ramdisk'
+        run: |
+          DT="${{ steps.sync.outputs.src_dir }}/${{ needs.generate-tree.outputs.device_path }}"
+          mkdir -p "$DT/prebuilt"
+          : > "$DT/prebuilt/dummykernel"
+
+          python3 - "$DT" <<'PY'
+          import pathlib, re, sys
+          dt = pathlib.Path(sys.argv[1])
+
+          # 1. Patch BoardConfig.mk
+          bc = dt / "BoardConfig.mk"
+          if bc.is_file():
+              s = bc.read_text(encoding="utf-8", errors="replace")
+              for pat in [
+                  r"^(\s*BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT\s*:=.*)$",
+                  r"^(\s*BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT\s*:=.*)$",
+                  r"^(\s*TARGET_NO_KERNEL\s*:=.*)$",
+                  r"^(\s*TARGET_PREBUILT_DTB\s*:=.*)$",
+                  r"^(\s*BOARD_MKBOOTIMG_ARGS\s*\+=\s*--dtb.*)$",
+              ]:
+                  s = re.sub(pat, r"# [auto-patched] \1", s, flags=re.M)
+              if not re.search(r"^\s*TARGET_PREBUILT_KERNEL\s*:=", s, re.M):
+                  s += "\nTARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/prebuilt/dummykernel\n"
+              if not re.search(r"^\s*BOARD_RECOVERYIMAGE_PARTITION_SIZE\s*:=", s, re.M):
+                  s += "BOARD_RECOVERYIMAGE_PARTITION_SIZE := 67108864\n"
+              bc.write_text(s, encoding="utf-8")
+
+          # 2. Comment out vendor_boot flags in sibling .mk / vendorsetup.sh
+          for name, pat in [
+              ("vendorsetup.sh", r"^(\s*export\s+AERA_VENDOR_BOOT_RECOVERY=.*)$"),
+              ("device.mk", r"^(\s*PRODUCT_BUILD_VENDOR_BOOT_IMAGE\s*:=.*)$"),
+          ]:
+              p = dt / name
+              if p.is_file():
+                  p.write_text(re.sub(pat, r"# [auto-patched] \1", p.read_text(encoding="utf-8", errors="replace"), flags=re.M), encoding="utf-8")
+          for mk in dt.glob("aera_*.mk"):
+              mk.write_text(re.sub(r"^(\s*AERA_VENDOR_BOOT_RECOVERY\s*:=.*)$", r"# [auto-patched] \1", mk.read_text(encoding="utf-8", errors="replace"), flags=re.M), encoding="utf-8")
+
+          # 3. Ensure /recovery_ramdisk exists in twrp.flags
+          tf = dt / "recovery/root/system/etc/twrp.flags"
+          if tf.is_file():
+              t = tf.read_text(encoding="utf-8", errors="replace")
+              if "/recovery_ramdisk" not in t:
+                  t = '/recovery_ramdisk   emmc       /dev/block/by-name/recovery_ramdisk              flags=display="Recovery Ramdisk";backup=1;flashimg=1;slotselect\n' + t
+                  tf.write_text(t, encoding="utf-8")
+          print("[forge] Auto-patch for recovery_ramdisk complete.")
+          PY
 
       - name: Verify injected device tree layout
         run: |
@@ -363,7 +468,7 @@ jobs:
           test -f "$DT/AndroidProducts.mk"
 
       - name: Download stock vendor_boot.img for safe fragment repacking (if available)
-        if: needs.generate-tree.outputs.build_target == 'vendorboot'
+        if: needs.generate-tree.outputs.used_existing_tree != 'true' && (needs.generate-tree.outputs.build_target == 'vendor_boot' || needs.generate-tree.outputs.build_target == 'vendor_boot+boot')
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -402,7 +507,6 @@ jobs:
           [ "$TARGET_OVERRIDE" != "auto" ] && TARGET="$TARGET_OVERRIDE"
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
 
-          # Keep Soong's Go heap bounded on 16 GB GitHub runners
           export GOGC=40
           export GOMEMLIMIT=11GiB
 
@@ -433,7 +537,7 @@ jobs:
             export AERA_AB_DEVICE="$AB_DEVICE"
             export AERA_VIRTUAL_AB_DEVICE="$VIRTUAL_AB"
             export AERA_USE_BUSYBOX_BINARY=1
-            [ "$TARGET" = "vendorboot" ] && export AERA_VENDOR_BOOT_RECOVERY=1
+            case "$TARGET" in vendor_boot|vendor_boot+boot|vendorboot) export AERA_VENDOR_BOOT_RECOVERY=1 ;; esac
           elif [ "$FLAVOR" = "orangefox" ]; then
             export FOX_BUILD_DEVICE="$CODENAME"
             export OF_MAINTAINER="$MAINTAINER"
@@ -446,7 +550,7 @@ jobs:
           fi
 
           if [ "$FLAVOR" = "aera" ] && [ "$ENABLE_FBE" = "true" ] && [ -f "$SRC_DIR/system/core/trusty/storage/proxy/Android.bp" ]; then
-            echo "[forge] Wiring AOSP 16 recovery-native storageproxyd_recovery (no IVold / no SystemSuspend)..."
+            echo "[forge] Wiring AOSP 16 recovery-native storageproxyd_recovery..."
             SP_DIR="$SRC_DIR/system/core/trusty/storage/proxy"
             mkdir -p "$SP_DIR/stub_include/hardware_legacy" "$SP_DIR/stub_include/interface/storage"
             cat > "$SP_DIR/stub_include/hardware_legacy/power.h" <<'EOF'
@@ -460,13 +564,10 @@ jobs:
           int acquire_wake_lock(int lock, const char* id) { (void)lock; (void)id; return 0; }
           int release_wake_lock(const char* id) { (void)id; return 0; }
           EOF
-            # Stage Android-userspace Trusty storage protocol header (only #include <stdint.h>; avoids bootloader trusty/sysdeps.h)
             STORAGE_H="$SRC_DIR/trusty/user/base/interface/storage/include/interface/storage/storage.h"
             if [ -f "$STORAGE_H" ]; then
               cp -f "$STORAGE_H" "$SP_DIR/stub_include/interface/storage/storage.h"
-              echo "[forge] Staged Android-userspace Trusty storage.h from $STORAGE_H"
             else
-              echo "[forge] Fetching AOSP android-16.0.0_r1 interface/storage/storage.h..."
               curl -fsSL "https://android.googlesource.com/trusty/lib/+/refs/tags/android-16.0.0_r1/interface/storage/include/interface/storage/storage.h?format=TEXT" \
                 | base64 -d > "$SP_DIR/stub_include/interface/storage/storage.h"
             fi
@@ -505,7 +606,6 @@ jobs:
           }
           EOF
             fi
-            # Ensure libgsi_headers allows recovery builds
             python3 - "$SRC_DIR" <<'PY'
           import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
@@ -515,7 +615,6 @@ jobs:
               new_txt, n = pat.subn(r'\1    recovery_available: true,\n', txt)
               if n:
                   bp.write_text(new_txt, encoding="utf-8")
-                  print(f"[forge] Added recovery_available: true to libgsi_headers in {bp}")
           PY
           fi
 
@@ -535,16 +634,25 @@ jobs:
             echo "[forge] Pre-building recovery helper targets: $EXTRA_MKA_TARGETS"
             mka $EXTRA_MKA_TARGETS -j$(nproc --all)
           fi
-          mka adbd $EXTRA_MKA_TARGETS "${TARGET}image" -j$(nproc --all)
+          case "$TARGET" in
+            recovery|recovery_ramdisk) MKA_IMAGE_TARGETS="recoveryimage" ;;
+            vendor_boot|vendorboot) MKA_IMAGE_TARGETS="vendorbootimage" ;;
+            boot) MKA_IMAGE_TARGETS="bootimage" ;;
+            vendor_boot+boot) MKA_IMAGE_TARGETS="vendorbootimage bootimage" ;;
+            *) echo "::error::Unknown target: $TARGET"; exit 1 ;;
+          esac
+          echo "[forge] Building mka targets: $MKA_IMAGE_TARGETS"
+          mka adbd $EXTRA_MKA_TARGETS $MKA_IMAGE_TARGETS -j$(nproc --all)
 
           OUT_PROD="$SRC_DIR/out/target/product/$CODENAME"
           mkdir -p "$HOME/forge_release"
           find "$OUT_PROD" -maxdepth 1 -type f \( -name '*.img' -o -name '*AERA*.zip' -o -name '*OrangeFox*.zip' -o -name '*PBRP*.zip' \) \
             -exec cp -v {} "$HOME/forge_release/" \;
+          if [ "$TARGET" = "recovery_ramdisk" ] && [ -f "$OUT_PROD/recovery.img" ]; then
+            cp -fv "$OUT_PROD/recovery.img" "$HOME/forge_release/recovery_ramdisk.img"
+          fi
 
-          # Safe vendor_boot v4 fragment repack: replace ONLY vendor_ramdisk/recovery.cpio in stock vendor_boot.img
-          # so stock Android platform ramdisk, bootconfig, cmdline & header stay 100% intact!
-          if [ "$TARGET" = "vendorboot" ] && [ -f /tmp/forge_stock/vendor_boot.img ] && [ -f "$OUT_PROD/vendor_boot.img" ]; then
+          if { [ "$TARGET" = "vendor_boot" ] || [ "$TARGET" = "vendor_boot+boot" ] || [ "$TARGET" = "vendorboot" ]; } && [ -f /tmp/forge_stock/vendor_boot.img ] && [ -f "$OUT_PROD/vendor_boot.img" ]; then
             MAGISKBOOT=""
             for mb in \
               "$SRC_DIR/vendor/recovery/tools/magiskboot" \
@@ -552,7 +660,7 @@ jobs:
               [ -x "$mb" ] && { MAGISKBOOT="$mb"; break; }
             done
             if [ -n "$MAGISKBOOT" ]; then
-              echo "[forge] Creating safe stock-patched vendor_boot image (replacing ONLY recovery.cpio fragment)..."
+              echo "[forge] Creating safe stock-patched vendor_boot image..."
               mkdir -p /tmp/forge_repack/built /tmp/forge_repack/stock
               (
                 cd /tmp/forge_repack/built
@@ -566,20 +674,15 @@ jobs:
                 [ -f "$cand" ] && { BUILT_REC="$cand"; break; }
               done
               if [ -n "$BUILT_REC" ]; then
-                # On 64 MB vendor_boot v4 partitions (e.g. Pixel 7/8/9 Tensor), ABL enforces a ~55 MB compressed
-                # total vendor_ramdisk cap. Note `magiskboot unpack -n` leaves recovery.cpio compressed (lz4_legacy),
-                # so when compressed size exceeds 49 MB, decompress -> losslessly prune CJK font & terminfo -> recompress.
                 STOCK_VB_SZ="$(stat -c%s /tmp/forge_stock/vendor_boot.img)"
                 REC_CPIO_SZ="$(stat -c%s "$BUILT_REC")"
                 if [ "$STOCK_VB_SZ" -le 67108864 ] && [ "$REC_CPIO_SZ" -gt 51380224 ]; then
-                  echo "[forge] Losslessly slimming recovery fragment ($REC_CPIO_SZ bytes) for 64 MB vendor_boot v4 ABL cap..."
                   if "$MAGISKBOOT" decompress "$BUILT_REC" /tmp/forge_repack/built/recovery_slim.cpio 2>/dev/null; then
                     "$MAGISKBOOT" cpio /tmp/forge_repack/built/recovery_slim.cpio "rm twres/fonts/wqy-microhei.ttf" 2>/dev/null || true
                     "$MAGISKBOOT" cpio /tmp/forge_repack/built/recovery_slim.cpio "rm -r system/etc/terminfo" 2>/dev/null || true
                     "$MAGISKBOOT" compress=lz4_legacy /tmp/forge_repack/built/recovery_slim.cpio /tmp/forge_repack/built/recovery_slim.lz4 2>/dev/null || true
                     if [ -s /tmp/forge_repack/built/recovery_slim.lz4 ]; then
                       BUILT_REC="/tmp/forge_repack/built/recovery_slim.lz4"
-                      echo "[forge] Slimmed recovery fragment -> $(stat -c%s "$BUILT_REC") bytes (lz4_legacy)."
                     fi
                   fi
                 fi
@@ -591,7 +694,6 @@ jobs:
                     cp -f "$BUILT_REC" vendor_ramdisk/recovery.cpio
                     "$MAGISKBOOT" repack stock.img "$HOME/forge_release/vendor_boot_${FLAVOR}_stock_patched.img"
                     cp -f "$BUILT_REC" "$HOME/forge_release/recovery_ramdisk_${FLAVOR}.cpio"
-                    echo "[forge] Built safe stock-patched vendor_boot_${FLAVOR}_stock_patched.img!"
                   fi
                 ) || echo "::warning::Safe vendor_boot fragment repack skipped (non-fatal)."
               fi
@@ -601,7 +703,6 @@ jobs:
           cp -f "$SRC_DIR/${{ needs.generate-tree.outputs.device_path }}/FORGE_REPORT.md" "$HOME/forge_release/" 2>/dev/null || true
           ls -lh "$HOME/forge_release"
           if [ "$ENABLE_CCACHE" = "true" ]; then
-            echo "[forge] ccache statistics:"
             ccache -s || true
           fi
 
@@ -624,7 +725,6 @@ jobs:
             "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches?key=$CACHE_PREFIX&per_page=100" \
             | python3 -c 'import sys, json; [print(c["id"], c["key"]) for c in sorted(json.load(sys.stdin).get("actions_caches", []), key=lambda c: c["last_accessed_at"], reverse=True)[1:]]' \
             | while read -r cid ckey; do
-                echo "[forge] Pruning stale cache: $ckey ($cid)"
                 curl -s -o /dev/null -X DELETE \
                   -H "Authorization: Bearer $GH_TOKEN" \
                   "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches/$cid"
@@ -640,7 +740,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: recovery-${{ needs.generate-tree.outputs.codename }}-${{ inputs.recovery_flavor }}-${{ github.run_id }}
-          name: "${{ inputs.recovery_flavor }} for ${{ needs.generate-tree.outputs.codename }} (${{ steps.compile.outputs.target }}image)"
+          name: "${{ inputs.recovery_flavor }} for ${{ needs.generate-tree.outputs.codename }} (${{ steps.compile.outputs.target }})"
           prerelease: true
           files: |
             ~/forge_release/*.img
@@ -652,7 +752,7 @@ jobs:
 
             - **Device:** `${{ needs.generate-tree.outputs.vendor }}/${{ needs.generate-tree.outputs.codename }}`
             - **Flavor / Branch:** `${{ inputs.recovery_flavor }}` (`${{ steps.sync.outputs.branch }}`)
-            - **Build Target:** `${{ steps.compile.outputs.target }}image`
+            - **Build Target:** `${{ steps.compile.outputs.target }}`
             - **Bundled GKI `.ko` Modules:** `${{ needs.generate-tree.outputs.gki_modules_count }}`
 
             > **SAFETY WARNING:** Always test temporarily via `fastboot boot` first before flashing to `recovery`, `boot`, or `vendor_boot`!
@@ -660,4 +760,4 @@ jobs:
             >
             > **Target Scope:** Boot + Touch + ADB + OTG/SD + Flashing. FBE `/data` decryption is an optional manual post-bringup step.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} 
