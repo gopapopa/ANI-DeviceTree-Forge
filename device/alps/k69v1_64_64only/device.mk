@@ -39,7 +39,6 @@ PRODUCT_COPY_FILES += \
     system/core/libprocessgroup/profiles/task_profiles.json:recovery/root/system/etc/task_profiles.json
 
 PRODUCT_SOONG_NAMESPACES += device/alps/k69v1_64_64only
-PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false 
 
 # Unused on Honor MT6768 (no Trusty RPMB):
 # PRODUCT_PACKAGES += storageproxyd_recovery
