@@ -34,12 +34,6 @@ service aera-allocator /tmp/vend/bin/hw/android.hardware.graphics.allocator-V2-s
     setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/tmp/vend/lib64/hw:/system/lib64
     seclabel u:r:recovery:s0
 
-service aera-storageproxyd /system/bin/storageproxyd_recovery -d /dev/trusty-ipc-dev0 -r /dev/sg1 -p /tmp/ss -t ufs
-    disabled
-    user root
-    group root
-    seclabel u:r:recovery:s0
-
 service aera-keymint-trusty /tmp/vend/bin/hw/android.hardware.security.keymint-service.trusty --dev /dev/trusty-ipc-dev0
     disabled
     user root
@@ -52,36 +46,4 @@ service aera-gatekeeper-trusty /tmp/vend/bin/hw/android.hardware.gatekeeper-serv
     user root
     group root
     setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
-    seclabel u:r:recovery:s0
-
-service aera-citadeld /tmp/vend/bin/hw/citadeld
-    disabled
-    user root
-    group root
-    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
-    setenv LD_PRELOAD /system/lib64/libaera_a17_compat.so
-    seclabel u:r:recovery:s0
-
-service aera-weaver-citadel /tmp/vend/bin/hw/android.hardware.weaver-service.citadel
-    disabled
-    user root
-    group root
-    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
-    setenv LD_PRELOAD /system/lib64/libaera_a17_compat.so
-    seclabel u:r:recovery:s0
-
-service aera-keymint-citadel /tmp/vend/bin/hw/android.hardware.security.keymint-service.citadel
-    disabled
-    user root
-    group root drmrpc
-    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
-    setenv LD_PRELOAD /system/lib64/libaera_a17_compat.so
-    seclabel u:r:recovery:s0
-
-service aera-authsecret-citadel /tmp/vend/bin/hw/android.hardware.authsecret-service.citadel
-    disabled
-    user root
-    group root
-    setenv LD_LIBRARY_PATH /tmp/mlib:/tmp/vend/lib64:/system/lib64
-    setenv LD_PRELOAD /system/lib64/libaera_a17_compat.so
     seclabel u:r:recovery:s0
