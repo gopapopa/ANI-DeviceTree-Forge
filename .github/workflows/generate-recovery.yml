@@ -491,6 +491,7 @@ jobs:
         shell: bash
         env:
           SRC_DIR: ${{ steps.sync.outputs.src_dir }}
+          DEVICE_PATH: ${{ needs.generate-tree.outputs.device_path }}
           FLAVOR: ${{ inputs.recovery_flavor }}
           CODENAME: ${{ needs.generate-tree.outputs.codename }}
           MAKEFILE_NAME: ${{ needs.generate-tree.outputs.makefile_name }}
@@ -635,8 +636,8 @@ jobs:
               p = argparse.ArgumentParser(add_help=False)
               p.add_argument("--input")
               p.add_argument("--output-configs")
-              p.add_argument("--output-release")
-              p.add_argument("--output-version")
+              p.add_argument("--output-release", nargs="?", const="-")
+              p.add_argument("--output-version", nargs="?", const="-")
               args, _ = p.parse_known_args()
               if args.input and os.path.isfile(args.input) and os.path.getsize(args.input) == 0:
                   cfg_src = {cfg_path!r}
@@ -647,7 +648,9 @@ jobs:
                       else:
                           open(args.output_configs, "w").close()
                   for out in (args.output_release, args.output_version):
-                      if out:
+                      if out == "-":
+                          print({ver!r})
+                      elif out:
                           os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
                           with open(out, "w") as f:
                               print({ver!r}, file=f)
