@@ -618,6 +618,56 @@ jobs:
           PY
           fi
 
+          if [ "$TARGET" = "recovery_ramdisk" ] && [ -f "$SRC_DIR/build/make/tools/extract_kernel.py" ]; then
+            echo "[forge] Patching extract_kernel.py for 0-byte dummykernel fallback"
+            DT_CFG="$SRC_DIR/$DEVICE_PATH/prebuilt/kernel_config"
+            DT_VER="$(grep -E '^BOARD_KERNEL_VERSION[[:space:]]*:?=' "$SRC_DIR/$DEVICE_PATH/BoardConfig.mk" 2>/dev/null | head -n1 | sed -E 's/^[^=]+=[[:space:]]*//' | tr -d '\r' || true)"
+            [ -n "$DT_VER" ] || DT_VER="6.6.118"
+            python3 - "$SRC_DIR/build/make/tools/extract_kernel.py" "$DT_CFG" "$DT_VER" <<'PY'
+          import pathlib, sys, textwrap
+          ek = pathlib.Path(sys.argv[1])
+          cfg_path = sys.argv[2]
+          ver = sys.argv[3]
+          wrapper = textwrap.dedent(f"""\
+          #!/usr/bin/env python3
+          import argparse, os, shutil, sys
+          def _dummy_handle():
+              p = argparse.ArgumentParser(add_help=False)
+              p.add_argument("--input")
+              p.add_argument("--output-configs")
+              p.add_argument("--output-release")
+              p.add_argument("--output-version")
+              args, _ = p.parse_known_args()
+              if args.input and os.path.isfile(args.input) and os.path.getsize(args.input) == 0:
+                  cfg_src = {cfg_path!r}
+                  if args.output_configs:
+                      os.makedirs(os.path.dirname(os.path.abspath(args.output_configs)), exist_ok=True)
+                      if os.path.isfile(cfg_src):
+                          shutil.copyfile(cfg_src, args.output_configs)
+                      else:
+                          open(args.output_configs, "w").close()
+                  for out in (args.output_release, args.output_version):
+                      if out:
+                          os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+                          with open(out, "w") as f:
+                              print({ver!r}, file=f)
+                  sys.exit(0)
+          _dummy_handle()
+          """)
+          orig = ek.read_text(encoding="utf-8", errors="replace")
+          if "_dummy_handle" not in orig:
+              ek.with_suffix(".py.orig").write_text(orig, encoding="utf-8")
+              lines = orig.splitlines(keepends=True)
+              if lines and lines[0].startswith("#!"):
+                  lines = lines[1:]
+              ek.write_text(wrapper + "".join(lines), encoding="utf-8")
+              ek.chmod(0o755)
+              print(f"[forge] Patched {ek} (cfg={cfg_path}, ver={ver})")
+          else:
+              print(f"[forge] {ek} already patched")
+          PY
+          fi
+
           EXTRA_MKA_TARGETS=""
           if [ "$FLAVOR" = "aera" ]; then
             EXTRA_MKA_TARGETS="libaera_a17_compat"
@@ -760,4 +810,4 @@ jobs:
             >
             > **Target Scope:** Boot + Touch + ADB + OTG/SD + Flashing. FBE `/data` decryption is an optional manual post-bringup step.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} 
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
